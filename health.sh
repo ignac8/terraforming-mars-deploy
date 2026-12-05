@@ -328,9 +328,15 @@ chk "$POKEBOT_CHECKOUT" "$POKEBOT_BRANCH"
 if ((DOCKER_OK)); then
   # running image vs checkout HEAD. A fully cached rebuild keeps the OLD image timestamp, so a
   # docs-only commit legitimately leaves HEAD newer than the image: informational, not a warning.
-  # A real build failure shows up as ERROR/failed-to-solve in ~/tm-update.log above.
+  # A real build failure leaves /tmp/tm-build-failed-<service> (written by update.sh, removed by
+  # the next good build).
   for pair in "app:$MAIN_CHECKOUT" "app-tournament:$TOURNAMENT_CHECKOUT" "app-upstream:$UPSTREAM_CHECKOUT" "housie:$HOUSIE_CHECKOUT" "arena:$POKEBOT_CHECKOUT"; do
     svc=${pair%%:*}; dir=${pair#*:}
+    bf="/tmp/tm-build-failed-$svc"
+    if [ -f "$bf" ]; then
+      fail "$svc: last build failed at $(head -1 "$bf"), it still runs its previous image"
+      sed 1d "$bf" | sed 's/^/         │ /'
+    fi
     cid=$(cid_of "$svc"); [ -n "$cid" ] && [ -d "$dir/.git" ] || continue
     img=$(dk inspect -f '{{.Image}}' "$cid" 2>/dev/null)
     created=$(dk inspect -f '{{.Created}}' "$img" 2>/dev/null)

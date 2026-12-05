@@ -200,7 +200,17 @@ for entry in "app:$MAIN_CHANGED:" "app-tournament:$TOURNAMENT_CHANGED:" "app-ups
     flag=${rest%%:*}
     file=${rest#*:}
     if needs_build "$service" "$flag" "$file"; then
-        docker compose build --quiet "$service" 2>&1
+        # A failed build keeps the previous image running and is not retried until the
+        # checkout or a base image changes again, so leave a note for health.sh with the
+        # error lines (--quiet would hide the compiler errors).
+        failed="/tmp/tm-build-failed-$service"
+        if out=$(docker compose --progress plain build "$service" 2>&1); then
+            rm -f "$failed"
+        else
+            { echo "$LOG_PREFIX"; printf '%s\n' "$out" | grep -E 'error TS|npm error|failed to solve' | tail -20; } > "$failed"
+            echo "$LOG_PREFIX ERROR: building $service failed, it keeps running its previous image"
+            sed 1d "$failed"
+        fi
         touch "/tmp/tm-last-build-$service"
     fi
 done
