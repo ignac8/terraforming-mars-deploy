@@ -61,6 +61,10 @@ hum(){ local s=$1; if ((s<0)); then echo "${s}s"; elif ((s<120)); then echo "${s
 has(){ command -v "$1" >/dev/null 2>&1; }
 dk(){ timeout 60 docker "$@"; }   # a wedged daemon must not hang the check
 cid_of(){ dk ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$1" 2>/dev/null | head -1; }
+log_window(){ # cid: how far back `docker logs --since 24h` really goes; a deploy recreates the container and its log
+  local up; up=$(( $(date +%s) - $(date -d "$(dk inspect -f '{{.Created}}' "$1" 2>/dev/null)" +%s 2>/dev/null || echo 0) ))
+  if ((up < 86400)); then echo "the $(hum "$up") since its last deploy"; else echo 24h; fi
+}
 merge_open(){ gitc -C "$1" rev-parse -q --verify "$2" >/dev/null 2>&1 && ! gitc -C "$1" merge-base --is-ancestor "$2" HEAD 2>/dev/null; }   # dir ref: the ref exists and HEAD lacks it
 
 # ---------------------------------------------------------------- system ----
@@ -155,29 +159,33 @@ else
   info "live usage:"
   dk stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}' 2>/dev/null | sed 's/^/       /'
   echo
-  info "error-ish log lines per container, last 24h (informational; TM/postgres log some by design):"
+  info "error-ish log lines per container, last 24h or since its last deploy (informational; TM/postgres log some by design):"
   for c in $(dk ps -a --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}}' 2>/dev/null | sort); do
     lines=$(dk logs --since 24h "$c" 2>&1 | grep -iE '\b(error|exception|fatal|panic)\b')
     n=$(grep -c . <<<"$lines")
-    printf '       %-30s %s\n' "$c" "$n"
+    printf '       %-30s %-5s in %s\n' "$c" "$n" "$(log_window "$c")"
     [ "$n" -gt 0 ] && tail -2 <<<"$lines" | cut -c1-200 | sed 's/^/         │ /'
   done
 fi
 
 # ------------------------------------------------------------ performance ----
-hdr "Performance (earlier today, not just now)"
-sa=/var/log/sysstat/sa$(date -u +%d)
-if has sar && [ -r "$sa" ]; then
-  # sar's 10-minute averages since 00:00 UTC: a stall shorter than that is only a dent here,
+hdr "Performance (last 24 hours, not just now)"
+sa=/var/log/sysstat/sa$(date -u +%d); sa1=/var/log/sysstat/sa$(date -u -d yesterday +%d)
+sar24(){ # sar option: yesterday's samples from this time of day on, then today's
+  [ -r "$sa1" ] && sar "$1" -f "$sa1" -s "$(date -u +%H:%M:%S)" 2>/dev/null
+  [ -r "$sa" ] && sar "$1" -f "$sa" 2>/dev/null
+}
+if has sar && { [ -r "$sa" ] || [ -r "$sa1" ]; }; then
+  # sar's 10-minute averages: a stall shorter than that is only a dent here,
   # which is what the per-app event-loop lines below are for
   memtot=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-  read -r cpu_at idle_min steal_max <<<"$(sar -u -f "$sa" 2>/dev/null | awk '$1 ~ /^[0-9]/ && $2 == "all" { if (m == "" || $NF < m) { m = $NF; at = $1 } if ($(NF-1) > s) s = $(NF-1) } END { if (m != "") print at, m, s + 0 }')"
-  read -r ld_at ld_max <<<"$(sar -q -f "$sa" 2>/dev/null | awk '$1 ~ /^[0-9]/ && $4 ~ /^[0-9.]+$/ { if ($4 > m) { m = $4; at = $1 } } END { if (at != "") print at, m }')"
-  read -r av_at av_min <<<"$(sar -r -f "$sa" 2>/dev/null | awk -v t="$memtot" '$1 ~ /^[0-9]/ && $3 ~ /^[0-9]+$/ { p = $3 * 100 / t; if (m == "" || p < m) { m = p; at = $1 } } END { if (at != "") printf "%s %d\n", at, m }')"
+  read -r cpu_at idle_min steal_max <<<"$(sar24 -u | awk '$1 ~ /^[0-9]/ && $2 == "all" { if (m == "" || $NF < m) { m = $NF; at = $1 } if ($(NF-1) > s) s = $(NF-1) } END { if (m != "") print at, m, s + 0 }')"
+  read -r ld_at ld_max <<<"$(sar24 -q | awk '$1 ~ /^[0-9]/ && $4 ~ /^[0-9.]+$/ { if ($4 > m) { m = $4; at = $1 } } END { if (at != "") print at, m }')"
+  read -r av_at av_min <<<"$(sar24 -r | awk -v t="$memtot" '$1 ~ /^[0-9]/ && $3 ~ /^[0-9]+$/ { p = $3 * 100 / t; if (m == "" || p < m) { m = p; at = $1 } } END { if (at != "") printf "%s %d\n", at, m }')"
   if [ -z "$cpu_at" ]; then info "sar has no samples in $sa yet"
   else
     busy=$(awk -v i="$idle_min" 'BEGIN { printf "%d", 100 - i }')
-    msg="host today: busiest 10 min at $cpu_at was ${busy}% CPU, peak load ${ld_max:-?} at ${ld_at:-?}, memory never below ${av_min:-?}% available (at ${av_at:-?}), steal peak ${steal_max}%"
+    msg="host, last 24h (times in UTC): busiest 10 min at $cpu_at was ${busy}% CPU, peak load ${ld_max:-?} at ${ld_at:-?}, memory never below ${av_min:-?}% available (at ${av_at:-?}), steal peak ${steal_max}%"
     if ((busy >= 80 || ${av_min:-100} < 10)) || awk -v s="$steal_max" -v l="${ld_max:-0}" -v c="$cores" 'BEGIN { exit !(s >= 10 || l > c) }'; then warn "$msg"; else ok "$msg"; fi
   fi
 else info "no sar history (sysstat not installed, or $sa unreadable)"; fi
@@ -187,14 +195,19 @@ if ((DOCKER_OK)); then
     # SERVER_ID never leaves the container: wget runs inside it, against its own port
     m=$(dk exec "$cid" sh -c 'wget -qO- "http://127.0.0.1:8080/api/metrics?serverId=$SERVER_ID"' 2>/dev/null)
     if ! grep -q '^nodejs_eventloop_lag_max_seconds' <<<"$m"; then warn "$svc: /api/metrics unreadable, so no stall data"; continue; fi
-    read -r lag ops slow1 slow25 <<<"$(awk '/^nodejs_eventloop_lag_max_seconds/ { lag = $NF * 1000 }
+    read -r lag ops slow1 slow25 saveerr dberr http5 <<<"$(awk '/^nodejs_eventloop_lag_max_seconds/ { lag = $NF * 1000 }
       /^database_operation_latency_count/ { n += $NF }
       /^database_operation_latency_bucket/ && /le="1000"/ { b1 += $NF }
       /^database_operation_latency_bucket/ && /le="2500"/ { b25 += $NF }
-      END { printf "%d %d %d %d\n", lag, n, n - b1, n - b25 }' <<<"$m")"
+      /^database_operation_errors/ { if (/operation="saveGame"/) se += $NF; else de += $NF }
+      /^http_response_count/ && /code="5[0-9][0-9]"/ { h5 += $NF }
+      END { printf "%d %d %d %d %d %d %d\n", lag, n, n - b1, n - b25, se, de, h5 }' <<<"$m")"
     started=$(dk inspect -f '{{.State.StartedAt}}' "$cid" 2>/dev/null); up=$(( $(date +%s) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
     msg="$svc: longest event-loop stall ${lag} ms · database: $ops operations since its start $(hum $up) ago, $slow1 over 1 s, $slow25 over 2.5 s"
     if ((lag >= 1000 || slow25 > 0)); then warn "$msg"; else ok "$msg"; fi
+    # counted by the app since its start; a failed save is only logged there, the player never sees it
+    msg="$svc: $saveerr failed saves, $dberr other database errors, $http5 HTTP 5xx responses since its start"
+    if ((saveerr > 0)); then fail "$msg"; elif ((dberr > 0 || http5 > 0)); then warn "$msg"; else ok "$msg"; fi
   done
   info "a stall is the longest the app's one thread was blocked, for every player on it; the window runs"
   info "from the app's start or this script's last run, whichever is later (reading /api/metrics restarts it)"
@@ -216,10 +229,18 @@ probe(){ # label url expected-body-regex
   elif [ "$code" = 200 ]; then fail "$1  $2 → 200 but body lacks /$3/"; return 1
   else fail "$1  $2 → ${code:-000} $err$(tr -d '\n' <"$TMPB" | cut -c1-120)"; return 1; fi
 }
+bundle(){ # label base-url: the script the page just probed loads is there; the page alone is an empty shell
+  local js code type size
+  js=$(grep -oE '<script[^>]* src="/[^"]+\.js"' "$TMPB" | head -1 | sed 's/.* src="//; s/"$//')
+  [ -n "$js" ] || { fail "$1  $2/ loads no script of its own, so players get a blank page"; return; }
+  read -r code size type <<<"$(curl -sS --compressed --max-time 20 -o /dev/null -w '%{http_code} %{size_download} %{content_type}' "$2$js" 2>/dev/null)"
+  if [ "$code" = 200 ] && [[ "$type" = *javascript* ]] && ((size > 1000)); then ok "$1  $js → 200, $(numfmt --to=iec "$size") of JavaScript"
+  else fail "$1  $2$js → ${code:-000} ${type:-no content type}, ${size:-0} bytes: players get a blank page"; fi
+}
 redirect(){ local c; c=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "http://$1/" 2>/dev/null); [[ "$c" =~ ^30[1278]$ ]] && ok "http://$1 → $c redirect to https" || warn "http://$1 → ${c:-000} (expected 308 redirect)"; }
-if [ -n "$DOMAIN" ]; then probe "main game  " "https://$DOMAIN/" '<html'; redirect "$DOMAIN"; fi
-if [ -n "$TDOMAIN" ]; then probe "tournament " "https://$TDOMAIN/" '<html'; redirect "$TDOMAIN"; fi
-if [ -n "$UDOMAIN" ]; then probe "upstream   " "https://$UDOMAIN/" '<html'; redirect "$UDOMAIN"; fi
+if [ -n "$DOMAIN" ]; then probe "main game  " "https://$DOMAIN/" '<html' && bundle "main game  " "https://$DOMAIN"; redirect "$DOMAIN"; fi
+if [ -n "$TDOMAIN" ]; then probe "tournament " "https://$TDOMAIN/" '<html' && bundle "tournament " "https://$TDOMAIN"; redirect "$TDOMAIN"; fi
+if [ -n "$UDOMAIN" ]; then probe "upstream   " "https://$UDOMAIN/" '<html' && bundle "upstream   " "https://$UDOMAIN"; redirect "$UDOMAIN"; fi
 if probe "housie     " "https://$HDOMAIN/health" '"status" *: *"ok"'; then
   HOUSIE_HEALTH=$(cat "$TMPB"); info "housie /health: $HOUSIE_HEALTH"
 fi
@@ -330,7 +351,7 @@ if ((DOCKER_OK)); then
   # docs-only commit legitimately leaves HEAD newer than the image: informational, not a warning.
   # A real build failure leaves /tmp/tm-build-failed-<service> (written by update.sh, removed by
   # the next good build).
-  for pair in "app:$MAIN_CHECKOUT" "app-tournament:$TOURNAMENT_CHECKOUT" "app-upstream:$UPSTREAM_CHECKOUT" "housie:$HOUSIE_CHECKOUT" "arena:$POKEBOT_CHECKOUT"; do
+  for pair in "app:$MAIN_CHECKOUT" "app-tournament:$TOURNAMENT_CHECKOUT" "app-upstream:$UPSTREAM_CHECKOUT" "housie:$HOUSIE_CHECKOUT" "arena:$POKEBOT_CHECKOUT" "showdown:"; do   # showdown is built from this repo, so it has no checkout to compare
     svc=${pair%%:*}; dir=${pair#*:}
     bf="/tmp/tm-build-failed-$svc"
     if [ -f "$bf" ]; then
@@ -415,7 +436,9 @@ if [ -d "$bdir" ]; then
     a=$(age "$newest"); sz=$(stat -c %s "$newest")
     if ((a > 93600)); then fail "$inst dump: newest is $(hum $a) old ($(basename "$newest"))"
     elif ((sz < 1024)); then fail "$inst dump: $(basename "$newest") is only ${sz} bytes — pg_dump failed?"
-    else ok "$inst dump: $(basename "$newest") $(hum $a) ago, $(numfmt --to=iec "$sz" 2>/dev/null || echo "${sz}B")"; fi
+    elif ! gzip -dc "$newest" 2>/dev/null | tail -n 10 | grep -q '^-- PostgreSQL database dump complete'; then
+      fail "$inst dump: $(basename "$newest") is cut off, it lacks pg_dump's closing line (backup.sh pipes into gzip, which hides a pg_dump failure)"
+    else ok "$inst dump: $(basename "$newest") complete, $(hum $a) ago, $(numfmt --to=iec "$sz" 2>/dev/null || echo "${sz}B")"; fi
   done
   info "$bdir: $(ls "$bdir"/*.sql.gz 2>/dev/null | wc -l) dumps, $(du -sh "$bdir" 2>/dev/null | cut -f1) total (retention 14d)"
 else fail "$bdir missing — backup.sh has never run?"; fi
@@ -460,7 +483,7 @@ if ((DOCKER_OK)) && [ -n "$(cid_of arena)" ]; then
   [ -n "$start" ] && ok "$(cut -c1-160 <<<"$start")" || warn "arena has not logged its 'accepting challenges' startup line"
   g24=$(dk logs --since 24h arena 2>&1 | grep -cE ' vs .*: (won|lost|tie) in [0-9]+ turns')
   gall=$(grep -cE ' vs .*: (won|lost|tie) in [0-9]+ turns' <<<"$alog")
-  info "games finished: $g24 in the last 24h, $gall in the current log"
+  info "games finished: $g24 in $(log_window arena), $gall in the current log"
   info "last 4 arena log lines:"; tail -4 <<<"$alog" | cut -c1-200 | sed 's/^/         │ /'
   info "last 3 showdown log lines:"; dk logs --tail 3 showdown 2>&1 | cut -c1-200 | sed 's/^/         │ /'
 else info "skipped (no docker / no arena container)"; fi
@@ -471,7 +494,7 @@ cc=$( ((DOCKER_OK)) && cid_of caddy )
 if [ -n "$cc" ]; then
   clog=$(dk logs --since 24h "$cc" 2>&1)
   cerr=$(grep '"level":"error"' <<<"$clog")
-  n=$(grep -c . <<<"$cerr")
+  n=$(grep -c . <<<"$cerr"); win=$(log_window "$cc")
   # Per name: its TLS/ACME error lines, the newest one's time and the newest successful obtain or
   # renewal. A name that got a certificate after its last error is history (a new domain whose DNS
   # came late, say); a renewal still failing has no later success. A line naming no domain counts as "-"
@@ -490,10 +513,10 @@ if [ -n "$cc" ]; then
     else tls=$((tls + cnt)); open_names+=" $d"; fi
   done <<<"$tlsnames"
   other=$((n - tls - healed))
-  if ((tls > 0)); then fail "caddy: $tls TLS/ACME error lines in 24h for$open_names ($n errors total)"
-  elif ((other > 20)); then warn "caddy: $other non-TLS error lines in 24h"
-  elif ((healed > 0)); then ok "caddy: $healed TLS/ACME error lines in 24h, each before a later certificate for$healed_names ($n errors total)"
-  else ok "caddy: $n error lines in 24h, none about TLS"; fi
+  if ((tls > 0)); then fail "caddy: $tls TLS/ACME error lines in $win for$open_names ($n errors total)"
+  elif ((other > 20)); then warn "caddy: $other non-TLS error lines in $win"
+  elif ((healed > 0)); then ok "caddy: $healed TLS/ACME error lines in $win, each before a later certificate for$healed_names ($n errors total)"
+  else ok "caddy: $n error lines in $win, none about TLS"; fi
   ((n > 0)) && tail -3 <<<"$cerr" | cut -c1-220 | sed 's/^/         │ /'
 else info "skipped (no docker / no caddy container)"; fi
 

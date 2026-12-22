@@ -139,20 +139,23 @@ read-only and runs the same with or without sudo (only the OOM-kill check
 needs the kernel log, so either the adm group or sudo). It checks the host (load, memory, disk, reboot
 pending, failed units, OOM kills, ports 80/443 open and 8000 loopback-only),
 every compose service's state and health, the public endpoints through Caddy
-with certificate expiry judged against Caddy's renewal window, the update
+(each game page's own JavaScript included) with certificate expiry judged
+against Caddy's renewal window, the update
 cron (crontab lines, last run, `~/tm-update.log` errors, build markers,
 each checkout in sync with origin), the Android APK (built from the android
 checkout's HEAD or failed, signing key present, `/android/` asking for a
 password), all three Postgres instances, the nightly
-dumps and the housie harvest, the arena's recent games and Caddy's TLS
+dumps (recent and ending in pg_dump's closing line) and the housie harvest, the arena's recent games and Caddy's TLS
 errors. Every check is `ok`, `WARN` or `FAIL`, the summary at the end repeats
 the non-ok ones, and the exit code is non-zero when anything failed.
 
-For "was it slow earlier?" the Performance section reads today's `sar` history
+For "was it slow earlier?" the Performance section reads the last 24 hours of `sar` history
 (busiest 10 minutes, peak load, lowest available memory, steal) and each game
 server's `/api/metrics`: the longest event-loop stall, which is the lag every
 player on that instance feels, and how many database operations took over 1 s
-or 2.5 s since the container started. The stall figure covers the time since
+or 2.5 s since the container started. Failed saves (`FAIL`), other database
+errors and HTTP 5xx responses (`WARN`) come from the same place, counted since
+the app started, so a deploy clears them. The stall figure covers the time since
 the app started or since the last health.sh run, whichever is later, because
 prom-client resets it on every read of `/api/metrics`. The metrics are fetched
 from inside each container, so `SERVER_ID` never leaves it. Pending apt
