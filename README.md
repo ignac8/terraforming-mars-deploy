@@ -239,5 +239,6 @@ If the hosted client cannot reach the server, the tunnel door is
 - `UNDO_DOMAIN` is the retired undo test instance's name (`undo.localhost` fallback, same pattern). Caddy
   redirects it to `TOURNAMENT_DOMAIN` with the same path: its games were copied into the tournament database
   on 2026-10-27 when the `tournament-undo` branch was merged into `tournament`.
+- `/proposal` on the main domain redirects to the same path on `TOURNAMENT_DOMAIN`, where the page moved on 2026-12-25.
 - housie serves attachments only through its authenticated API; nothing from
   its volume is ever mounted into Caddy.

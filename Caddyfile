@@ -11,6 +11,9 @@
 
 {$DOMAIN} {
     import tmsite
+    # The page about the proposed card changes moved to the tournament instance.
+    @proposal path /proposal /proposal/
+    redir @proposal https://{$TOURNAMENT_DOMAIN}{uri} permanent
     # The offline Android app (android-build.sh), not linked from anywhere and
     # behind basic auth: APK_USER / APK_PASSWORD_HASH in .env (README). The
     # default hash belongs to a random password nobody kept, so the folder stays
