@@ -208,6 +208,20 @@ if ((DOCKER_OK)); then
     # counted by the app since its start; a failed save is only logged there, the player never sees it
     msg="$svc: $saveerr failed saves, $dberr other database errors, $http5 HTTP 5xx responses since its start"
     if ((saveerr > 0)); then fail "$msg"; elif ((dberr > 0 || http5 > 0)); then warn "$msg"; else ok "$msg"; fi
+    # Bots have the cards and rules once more in Rust. An upstream merge can change the game without them; the
+    # app then refuses new games with bots. Only a version with bots has these metrics.
+    grep -q '^bot_rules_differences' <<<"$m" || continue
+    read -r differ answers plain failed <<<"$(awk '/^bot_rules_differences/ { d = $NF }
+      /^bot_answers/ { a += $NF; if (/way="plain"/) p += $NF }
+      /^bot_failures/ { f += $NF }
+      END { printf "%d %d %d %d\n", d, a, p, f }' <<<"$m")"
+    if ((differ > 0)); then
+      fail "$svc bots: $differ cards or rules differ from what the bots know, so there are no new games with bots (rust/README.md in the game's repo)"
+      dk logs "$cid" 2>&1 | grep -A5 "THE BOTS DON'T KNOW" | grep '^  ' | sort -u | head -5 | cut -c1-200 | while IFS= read -r line; do info "$line"; done
+    elif ((differ < 0)); then warn "$svc bots: nobody compared their rules with this version of the game"
+    else ok "$svc bots: they know the rules of this version"; fi
+    msg="$svc bots: $answers answers since its start, $failed failed attempts, $plain answers without any plan"
+    if ((plain > 0)); then warn "$msg"; else ok "$msg"; fi
   done
   info "a stall is the longest the app's one thread was blocked, for every player on it; the window runs"
   info "from the app's start or this script's last run, whichever is later (reading /api/metrics restarts it)"
