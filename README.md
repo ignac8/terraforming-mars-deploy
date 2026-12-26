@@ -156,9 +156,9 @@ player on that instance feels, and how many database operations took over 1 s
 or 2.5 s since the container started. Failed saves (`FAIL`), other database
 errors and HTTP 5xx responses (`WARN`) come from the same place, counted since
 the app started, so a deploy clears them. A version of the game with bots also tells
-whether they still know its cards and rules: `FAIL` means an upstream merge changed
-something and the app refuses new games with bots until their Rust side follows; answers
-given without any plan are a `WARN`. The stall figure covers the time since
+whether they still know its cards and rules: `WARN` means an upstream merge changed
+something, so bots may play badly until their Rust side follows; answers given without
+any plan are a `WARN` too. The stall figure covers the time since
 the app started or since the last health.sh run, whichever is later, because
 prom-client resets it on every read of `/api/metrics`. The metrics are fetched
 from inside each container, so `SERVER_ID` never leaves it. Pending apt
