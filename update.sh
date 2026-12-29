@@ -11,6 +11,8 @@
 #                     hours): stock upstream code, for bug reproductions
 #        android    — origin/automa-android, with origin/automa auto-merged;
 #                     android-build.sh (started in the background) builds the APK
+#        android-tournament — origin/tournament-android, with origin/tournament
+#                     auto-merged: the second APK, built after the first
 #        pokebot    — origin/main, no upstream (private; deploy key, see README)
 #   3. Refreshes Docker base images and rebuilds/recreates whatever changed
 #      (no image is refreshed in the quiet hours).
@@ -37,12 +39,15 @@ HOUSIE_CHECKOUT="${HOUSIE_CHECKOUT:-$DEPLOY_DIR/../housie}"
 POKEBOT_CHECKOUT="${POKEBOT_CHECKOUT:-$DEPLOY_DIR/../pokebot}"
 ANDROID_CHECKOUT="${ANDROID_CHECKOUT:-$DEPLOY_DIR/../terraforming-mars-android}"
 ANDROID_WORK="${ANDROID_WORK:-$DEPLOY_DIR/../tm-android}"
+ANDROID_TOURNAMENT_CHECKOUT="${ANDROID_TOURNAMENT_CHECKOUT:-$DEPLOY_DIR/../terraforming-mars-android-tournament}"
+ANDROID_TOURNAMENT_WORK="${ANDROID_TOURNAMENT_WORK:-$DEPLOY_DIR/../tm-android-tournament}"
 MAIN_BRANCH="${MAIN_BRANCH:-automa}"
 TOURNAMENT_BRANCH="${TOURNAMENT_BRANCH:-tournament}"
 UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-main}"
 HOUSIE_BRANCH="${HOUSIE_BRANCH:-main}"
 POKEBOT_BRANCH="${POKEBOT_BRANCH:-main}"
 ANDROID_BRANCH="${ANDROID_BRANCH:-automa-android}"
+ANDROID_TOURNAMENT_BRANCH="${ANDROID_TOURNAMENT_BRANCH:-tournament-android}"
 DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
 LOG_PREFIX="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
@@ -116,24 +121,32 @@ UPSTREAM_CHANGED=$(update_checkout "$UPSTREAM_CHECKOUT" "$UPSTREAM_BRANCH" yes)
 HOUSIE_CHANGED=$(update_checkout "$HOUSIE_CHECKOUT" "$HOUSIE_BRANCH" no)
 POKEBOT_CHANGED=$(update_checkout "$POKEBOT_CHECKOUT" "$POKEBOT_BRANCH" no)
 
-# The android checkout feeds no container: android-build.sh builds the APK from
-# it in the background, under its own lock, so a build of several minutes never
-# holds up this script. It starts every minute and exits at once unless the
-# checkout moved since its last build. The first run clones the checkout,
-# borrowing the main checkout's objects.
-if [ ! -d "$ANDROID_CHECKOUT/.git" ]; then
-    echo "$LOG_PREFIX cloning $ANDROID_BRANCH into $ANDROID_CHECKOUT"
-    git clone -q --branch "$ANDROID_BRANCH" --reference-if-able "$MAIN_CHECKOUT" --dissociate \
-        "$(git -C "$MAIN_CHECKOUT" remote get-url origin)" "$ANDROID_CHECKOUT" 2>&1 \
-        || echo "$LOG_PREFIX ERROR: git clone of $ANDROID_BRANCH into $ANDROID_CHECKOUT failed"
-fi
-if [ -d "$ANDROID_CHECKOUT/.git" ]; then
-    update_checkout "$ANDROID_CHECKOUT" "$ANDROID_BRANCH" yes origin/automa >/dev/null
-    # fd 9 closed so the build does not hold this script's lock
-    setsid "$DEPLOY_DIR/android-build.sh" >> "$HOME/tm-android-build.log" 2>&1 9>&- </dev/null &
-fi
-# Caddy mounts the APK folder; created here so docker does not create it as root.
-mkdir -p "$ANDROID_WORK/apk"
+# The android checkouts feed no container: android-build.sh builds each APK from
+# its checkout in the background, under its own lock, so a build of several
+# minutes never holds up this script. It starts every minute and exits at once
+# unless the checkout moved since its last build. The first run clones a
+# checkout, borrowing another checkout's objects.
+# android_checkout <dir> <branch> <merge ref> <checkout to borrow from>
+android_checkout() {
+    if [ ! -d "$1/.git" ]; then
+        echo "$LOG_PREFIX cloning $2 into $1"
+        git clone -q --branch "$2" --reference-if-able "$4" --dissociate \
+            "$(git -C "$MAIN_CHECKOUT" remote get-url origin)" "$1" 2>&1 \
+            || echo "$LOG_PREFIX ERROR: git clone of $2 into $1 failed"
+    fi
+    if [ -d "$1/.git" ]; then
+        update_checkout "$1" "$2" yes "$3" >/dev/null
+    fi
+}
+android_checkout "$ANDROID_CHECKOUT" "$ANDROID_BRANCH" origin/automa "$MAIN_CHECKOUT"
+android_checkout "$ANDROID_TOURNAMENT_CHECKOUT" "$ANDROID_TOURNAMENT_BRANCH" origin/tournament "$TOURNAMENT_CHECKOUT"
+# One app after the other, so that two APKs are never built at once. fd 9 closed
+# so the builds do not hold this script's lock.
+setsid sh -c '"$0/android-build.sh" >> "$HOME/tm-android-build.log" 2>&1
+    "$0/android-build.sh" tournament >> "$HOME/tm-android-tournament-build.log" 2>&1' \
+    "$DEPLOY_DIR" 9>&- </dev/null &
+# Caddy mounts the APK folders; created here so docker does not create them as root.
+mkdir -p "$ANDROID_WORK/apk" "$ANDROID_TOURNAMENT_WORK/apk"
 
 # --- 3. Base images ---------------------------------------------------------
 # Pull base images referenced by the Dockerfiles' FROM lines and detect digest

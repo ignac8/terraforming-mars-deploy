@@ -1,10 +1,15 @@
 #!/bin/sh
-# Builds the offline Android APK (the automa-android branch, see android/README.md
-# there) and publishes it where Caddy serves it: https://$DOMAIN/android/, behind
-# basic auth.
+# Builds one of the offline Android APKs (see android/README.md on its branch) and
+# publishes it where Caddy serves it, behind basic auth:
+#   android-build.sh              MarsBot games, the automa-android branch,
+#                                 https://$DOMAIN/android/
+#   android-build.sh tournament   games against computer players, the
+#                                 tournament-android branch,
+#                                 https://$DOMAIN/android-tournament/
 #
-# update.sh keeps the android checkout on origin/automa-android with origin/automa
-# merged in, and starts this script in the background every minute. Most minutes
+# update.sh keeps each app's checkout on its branch with the branch it follows
+# (automa, tournament) merged in, and runs this script for one app and then the
+# other in the background every minute. Most minutes
 # it only compares the checkout's HEAD with the last build and exits. A build:
 #   - runs in the tm-apk-builder image (android/Dockerfile), capped at 2 CPUs and
 #     4 GB so the game servers keep the rest of the box;
@@ -14,25 +19,48 @@
 #     throwaway-signed APK (which a phone refuses as an update) never goes out.
 # A failed build is not retried until the checkout moves again.
 #
-# Everything lives under ANDROID_WORK (default ~/tm-android):
+# The two apps share the builder image, the signing key and the lock, so only one
+# builds at a time.
+#
+# Everything lives under the app's work folder (~/tm-android, or
+# ~/tm-android-tournament):
 #   build/                 the clone the container builds in
 #   cache/                 gradle, npm and nodejs-mobile downloads, kept across builds
-#   apk/                   what Caddy serves: terraforming-mars.apk, the last few
-#                          versioned APKs, version.txt
-#   keystore/release.jks   the signing key, copied in by hand (README)
+#   apk/                   what Caddy serves: the newest APK (terraforming-mars.apk or
+#                          tm-tournament.apk), the last few versioned ones, version.txt
+#   keystore/release.jks   the signing key, copied in by hand (README); in
+#                          ~/tm-android, for both apps
 #   state/                 built / failed (commit of the last of each), last-build.log
 #
-# By hand: ~/tm-deploy/android-build.sh   (FORCE=1 rebuilds the same commit;
+# By hand: ~/tm-deploy/android-build.sh [tournament]   (FORCE=1 rebuilds the same commit;
 # ANDROID_BUILD_USER=0:0 on a rootless docker, where root in the container is you)
 
 exec 8>/tmp/tm-android-build.lock
 flock -n 8 || exit 0
 
 DEPLOY_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-ANDROID_CHECKOUT="${ANDROID_CHECKOUT:-$DEPLOY_DIR/../terraforming-mars-android}"
-ANDROID_BRANCH="${ANDROID_BRANCH:-automa-android}"
-ANDROID_WORK="${ANDROID_WORK:-$DEPLOY_DIR/../tm-android}"
-ANDROID_KEYSTORE="${ANDROID_KEYSTORE:-$ANDROID_WORK/keystore/release.jks}"
+ANDROID_KEYSTORE="${ANDROID_KEYSTORE:-${ANDROID_WORK:-$DEPLOY_DIR/../tm-android}/keystore/release.jks}"
+# APK_NAME is the start of the files that the app's build-apk.sh writes.
+case "${1:-automa}" in
+automa)
+    APK_NAME=terraforming-mars
+    MARKER=/tmp/tm-last-build-apk
+    ANDROID_CHECKOUT="${ANDROID_CHECKOUT:-$DEPLOY_DIR/../terraforming-mars-android}"
+    ANDROID_BRANCH="${ANDROID_BRANCH:-automa-android}"
+    ANDROID_WORK="${ANDROID_WORK:-$DEPLOY_DIR/../tm-android}"
+    ;;
+tournament)
+    APK_NAME=tm-tournament
+    MARKER=/tmp/tm-last-build-apk-tournament
+    ANDROID_CHECKOUT="${ANDROID_TOURNAMENT_CHECKOUT:-$DEPLOY_DIR/../terraforming-mars-android-tournament}"
+    ANDROID_BRANCH="${ANDROID_TOURNAMENT_BRANCH:-tournament-android}"
+    ANDROID_WORK="${ANDROID_TOURNAMENT_WORK:-$DEPLOY_DIR/../tm-android-tournament}"
+    ;;
+*)
+    echo "usage: $0 [tournament]" >&2
+    exit 1
+    ;;
+esac
 # SHA-256 of release.jks's certificate (lower case, no colons).
 APK_CERT_SHA256="${APK_CERT_SHA256:-cbb56f1cfa75615d791782712b38fdfa4e8df855ed103365dc71ca915dedd2a6}"
 ANDROID_BUILD_USER="${ANDROID_BUILD_USER:-$(id -u):$(id -g)}"
@@ -100,7 +128,7 @@ log "building the APK at $(git -C "$BUILD" log -1 --format='%h %s' | cut -c1-100
 START=$(date +%s)
 builder android/build-apk.sh >> "$BUILD_LOG" 2>&1 || fail "android/build-apk.sh"
 
-APK=$(ls -t "$BUILD"/android/out/terraforming-mars-*.apk 2>/dev/null | head -1)
+APK=$(ls -t "$BUILD"/android/out/"$APK_NAME"-*.apk 2>/dev/null | head -1)
 [ -n "$APK" ] || fail "no APK in android/out"
 NAME=$(basename "$APK")
 CERT=$(builder apksigner verify --print-certs "android/out/$NAME" 2>> "$BUILD_LOG" \
@@ -109,12 +137,12 @@ CERT=$(builder apksigner verify --print-certs "android/out/$NAME" 2>> "$BUILD_LO
 
 # Publish: copy next to the target, then rename, so a download never sees half a file.
 cp "$APK" "$STATE/$NAME.part" && mv "$STATE/$NAME.part" "$ANDROID_WORK/apk/$NAME"
-cp "$APK" "$STATE/latest.part" && mv "$STATE/latest.part" "$ANDROID_WORK/apk/terraforming-mars.apk"
+cp "$APK" "$STATE/latest.part" && mv "$STATE/latest.part" "$ANDROID_WORK/apk/$APK_NAME.apk"
 VERSION=${NAME%.apk}
-echo "${VERSION#terraforming-mars-} $HEAD" > "$STATE/version.part" && mv "$STATE/version.part" "$ANDROID_WORK/apk/version.txt"
-ls -t "$ANDROID_WORK"/apk/terraforming-mars-*.apk | tail -n +4 | xargs -r rm -f
+echo "${VERSION#"$APK_NAME"-} $HEAD" > "$STATE/version.part" && mv "$STATE/version.part" "$ANDROID_WORK/apk/version.txt"
+ls -t "$ANDROID_WORK"/apk/"$APK_NAME"-*.apk | tail -n +4 | xargs -r rm -f
 
 echo "$HEAD" > "$STATE/built"
 rm -f "$STATE/failed"
-touch /tmp/tm-last-build-apk
+touch "$MARKER"
 log "published $NAME ($(du -h "$APK" | cut -f1)) in $(( ($(date +%s) - START) / 60 ))m"

@@ -37,12 +37,15 @@ POKEBOT_CHECKOUT="${POKEBOT_CHECKOUT:-$DEPLOY_DIR/../pokebot}"
 ANDROID_CHECKOUT="${ANDROID_CHECKOUT:-$DEPLOY_DIR/../terraforming-mars-android}"
 ANDROID_WORK="${ANDROID_WORK:-$DEPLOY_DIR/../tm-android}"
 ANDROID_KEYSTORE="${ANDROID_KEYSTORE:-$ANDROID_WORK/keystore/release.jks}"
+ANDROID_TOURNAMENT_CHECKOUT="${ANDROID_TOURNAMENT_CHECKOUT:-$DEPLOY_DIR/../terraforming-mars-android-tournament}"
+ANDROID_TOURNAMENT_WORK="${ANDROID_TOURNAMENT_WORK:-$DEPLOY_DIR/../tm-android-tournament}"
 MAIN_BRANCH="${MAIN_BRANCH:-automa}"
 TOURNAMENT_BRANCH="${TOURNAMENT_BRANCH:-tournament}"
 UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-main}"
 HOUSIE_BRANCH="${HOUSIE_BRANCH:-main}"
 POKEBOT_BRANCH="${POKEBOT_BRANCH:-main}"
 ANDROID_BRANCH="${ANDROID_BRANCH:-automa-android}"
+ANDROID_TOURNAMENT_BRANCH="${ANDROID_TOURNAMENT_BRANCH:-tournament-android}"
 DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
 BACKUP_DIR="${BACKUP_DIR:-$OWNER_HOME/tm-backups}"
 BACKUP_REPO="${BACKUP_REPO:-$OWNER_HOME/housie-backups}"
@@ -315,7 +318,7 @@ if [ -f "$OWNER_HOME/tm-update.log" ]; then
   # minute; once none has come for 15 minutes the fetches work again, so older ones are history
   fetches=$(grep -E 'ERROR: git fetch .*failed' <<<"$errlines"); nf=$(grep -c . <<<"$fetches")
   others=$(grep -v 'merge conflict with ' <<<"$errlines" | grep -vE 'ERROR: git fetch .*failed'); no=$(grep -c . <<<"$others")
-  open=; for c in "$MAIN_CHECKOUT:upstream/main" "$TOURNAMENT_CHECKOUT:upstream/main" "$UPSTREAM_CHECKOUT:upstream/main" "$ANDROID_CHECKOUT:origin/automa"; do
+  open=; for c in "$MAIN_CHECKOUT:upstream/main" "$TOURNAMENT_CHECKOUT:upstream/main" "$UPSTREAM_CHECKOUT:upstream/main" "$ANDROID_CHECKOUT:origin/automa" "$ANDROID_TOURNAMENT_CHECKOUT:origin/tournament"; do
     merge_open "${c%%:*}" "${c#*:}" && open+=" $(basename "${c%%:*}")"; done
   ((no > 0)) && warn "$no ERROR lines in ~/tm-update.log in the last 3 days"
   if ((nc > 0)) && [ -n "$open" ]; then warn "$nc merge-conflict lines in ~/tm-update.log in the last 3 days, still open in$open"
@@ -358,6 +361,7 @@ chk "$MAIN_CHECKOUT" "$MAIN_BRANCH" upstream/main
 chk "$TOURNAMENT_CHECKOUT" "$TOURNAMENT_BRANCH" upstream/main
 chk "$UPSTREAM_CHECKOUT" "$UPSTREAM_BRANCH" upstream/main
 chk "$ANDROID_CHECKOUT" "$ANDROID_BRANCH" origin/automa
+chk "$ANDROID_TOURNAMENT_CHECKOUT" "$ANDROID_TOURNAMENT_BRANCH" origin/tournament
 chk "$HOUSIE_CHECKOUT" "$HOUSIE_BRANCH"
 chk "$POKEBOT_CHECKOUT" "$POKEBOT_BRANCH"
 if ((DOCKER_OK)); then
@@ -383,37 +387,45 @@ if ((DOCKER_OK)); then
 fi
 
 # ---------------------------------------------------------------- android ----
-hdr "Android APK (update.sh → android-build.sh in the background)"
-ST=$ANDROID_WORK/state; APKF=$ANDROID_WORK/apk/terraforming-mars.apk
-if [ -d "$ANDROID_CHECKOUT/.git" ]; then
-  ahead=$(gitc -C "$ANDROID_CHECKOUT" rev-parse HEAD 2>/dev/null); ashort=$(cut -c1-9 <<<"$ahead")
-  bpid=$(pgrep -of '^(/usr)?(/bin/)?(ba)?sh .*tm-deploy/android-build\.sh' 2>/dev/null)
-  bet=$( [ -n "$bpid" ] && ps -o etimes= -p "$bpid" 2>/dev/null | tr -d ' ')
-  if [ "$ahead" = "$(cat "$ST/built" 2>/dev/null)" ]; then
-    ok "APK built from the checkout's HEAD $ashort, published $(hum "$(age "$APKF")") ago ($(cut -d' ' -f1 "$ANDROID_WORK/apk/version.txt" 2>/dev/null))"
-  elif [ "$ahead" = "$(cat "$ST/failed" 2>/dev/null)" ]; then
-    fail "APK build of the checkout's HEAD $ashort failed; not retried until the checkout moves (FORCE=1 ~/tm-deploy/android-build.sh retries)"
-    tail -n 2 "$OWNER_HOME/tm-android-build.log" 2>/dev/null | cut -c1-200 | sed 's/^/         │ /'
-    info "end of $ST/last-build.log:"; grep -v '^[[:space:]]*$' "$ST/last-build.log" 2>/dev/null | tail -n 4 | cut -c1-200 | sed 's/^/         │ /'
-  elif [ -n "$bpid" ]; then
-    ((bet > 2700)) && warn "APK build of $ashort running for $(hum "$bet") (pid $bpid) — stuck?" || info "APK build of $ashort running ($(hum "${bet:-0}"), pid $bpid)"
-  else warn "checkout HEAD $ashort not built yet (update.sh starts android-build.sh every minute)"; fi
-  if [ -f "$APKF" ]; then info "serving $(du -h "$APKF" | cut -f1) $APKF, $(ls "$ANDROID_WORK"/apk/terraforming-mars-*.apk 2>/dev/null | wc -l) versioned copies kept"
-  else warn "no APK published yet at $APKF"; fi
-else fail "no android checkout at $ANDROID_CHECKOUT (update.sh clones it on its next run)"; fi
+# apk_check <checkout> <work folder> <log> <file name start> <web folder> <build.sh argument>
+apk_check(){
+  local checkout=$1 work=$2 buildlog=$3 name=$4 url=$5 arg=$6 ahead ashort bpid bet c
+  local ST=$work/state APKF=$work/apk/$name.apk
+  if [ -d "$checkout/.git" ]; then
+    ahead=$(gitc -C "$checkout" rev-parse HEAD 2>/dev/null); ashort=$(cut -c1-9 <<<"$ahead")
+    bpid=$(pgrep -of "^(/usr)?(/bin/)?(ba)?sh .*tm-deploy/android-build\.sh${arg:+ $arg}\$" 2>/dev/null)
+    bet=$( [ -n "$bpid" ] && ps -o etimes= -p "$bpid" 2>/dev/null | tr -d ' ')
+    if [ "$ahead" = "$(cat "$ST/built" 2>/dev/null)" ]; then
+      ok "APK built from the checkout's HEAD $ashort, published $(hum "$(age "$APKF")") ago ($(cut -d' ' -f1 "$work/apk/version.txt" 2>/dev/null))"
+    elif [ "$ahead" = "$(cat "$ST/failed" 2>/dev/null)" ]; then
+      fail "APK build of the checkout's HEAD $ashort failed; not retried until the checkout moves (FORCE=1 ~/tm-deploy/android-build.sh${arg:+ $arg} retries)"
+      tail -n 2 "$buildlog" 2>/dev/null | cut -c1-200 | sed 's/^/         │ /'
+      info "end of $ST/last-build.log:"; grep -v '^[[:space:]]*$' "$ST/last-build.log" 2>/dev/null | tail -n 4 | cut -c1-200 | sed 's/^/         │ /'
+    elif [ -n "$bpid" ]; then
+      ((bet > 2700)) && warn "APK build of $ashort running for $(hum "$bet") (pid $bpid) — stuck?" || info "APK build of $ashort running ($(hum "${bet:-0}"), pid $bpid)"
+    else warn "checkout HEAD $ashort not built yet (update.sh starts android-build.sh every minute)"; fi
+    if [ -f "$APKF" ]; then info "serving $(du -h "$APKF" | cut -f1) $APKF, $(ls "$work"/apk/"$name"-*.apk 2>/dev/null | wc -l) versioned copies kept"
+    else warn "no APK published yet at $APKF"; fi
+  else fail "no android checkout at $checkout (update.sh clones it on its next run)"; fi
+  if [ -f "$buildlog" ]; then
+    info "~/$(basename "$buildlog"), last 3 lines:"; tail -n 3 "$buildlog" | cut -c1-200 | sed 's/^/         │ /'
+  fi
+  if [ -n "$DOMAIN" ]; then
+    c=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "https://$DOMAIN/$url/$name.apk" 2>/dev/null)
+    case $c in
+      401) ok "https://$DOMAIN/$url/ asks for a password (401 without one)";;
+      200) fail "https://$DOMAIN/$url/$name.apk is served WITHOUT a password";;
+      *) fail "https://$DOMAIN/$url/$name.apk → ${c:-000} (expected 401 without a password)";;
+    esac
+  fi
+}
+hdr "Android APKs (update.sh → android-build.sh in the background)"
 [ -f "$ANDROID_KEYSTORE" ] && ok "signing key present at $ANDROID_KEYSTORE" || fail "no signing key at $ANDROID_KEYSTORE — builds fail until it is copied in (README)"
-if [ -f "$OWNER_HOME/tm-android-build.log" ]; then
-  info "~/tm-android-build.log, last 3 lines:"; tail -n 3 "$OWNER_HOME/tm-android-build.log" | cut -c1-200 | sed 's/^/         │ /'
-fi
-[ -n "$(envv APK_PASSWORD_HASH)" ] || warn "APK_PASSWORD_HASH not set in .env — /android/ is shut to everyone (README)"
-if [ -n "$DOMAIN" ]; then
-  c=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "https://$DOMAIN/android/terraforming-mars.apk" 2>/dev/null)
-  case $c in
-    401) ok "https://$DOMAIN/android/ asks for a password (401 without one)";;
-    200) fail "https://$DOMAIN/android/terraforming-mars.apk is served WITHOUT a password";;
-    *) fail "https://$DOMAIN/android/terraforming-mars.apk → ${c:-000} (expected 401 without a password)";;
-  esac
-fi
+[ -n "$(envv APK_PASSWORD_HASH)" ] || warn "APK_PASSWORD_HASH not set in .env — /android/ and /android-tournament/ are shut to everyone (README)"
+info "MarsBot app:"
+apk_check "$ANDROID_CHECKOUT" "$ANDROID_WORK" "$OWNER_HOME/tm-android-build.log" terraforming-mars android ""
+info "Tournament app (computer players):"
+apk_check "$ANDROID_TOURNAMENT_CHECKOUT" "$ANDROID_TOURNAMENT_WORK" "$OWNER_HOME/tm-android-tournament-build.log" tm-tournament android-tournament tournament
 
 # -------------------------------------------------------------- databases ----
 hdr "Databases"

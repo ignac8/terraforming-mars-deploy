@@ -29,6 +29,17 @@
         header @apk Content-Type application/vnd.android.package-archive
         file_server browse
     }
+    # The second app, against computer players, behind the same login.
+    redir /android-tournament /android-tournament/
+    handle_path /android-tournament/* {
+        basic_auth {
+            {$APK_USER:android} {$APK_PASSWORD_HASH:JDJhJDE0JGNkUEJQR0Y3Q3E3UVNlRG5kMTB5eS5aRElFOHlYYkpDNzFQSVpibjJOODc3ZXI3TTRDbk9t}
+        }
+        root * /srv/android-tournament
+        @apk path *.apk
+        header @apk Content-Type application/vnd.android.package-archive
+        file_server browse
+    }
     handle {
         reverse_proxy app:8080
     }

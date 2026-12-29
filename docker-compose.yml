@@ -3,7 +3,7 @@
 #   app-tournament - tournament instance, built from the tournament checkout
 #   app-upstream   - stock upstream instance for bug reproductions, built from
 #                    the fork's main checkout (upstream main merged in)
-# Caddy also serves the Android APK that android-build.sh builds outside compose.
+# Caddy also serves the Android APKs that android-build.sh builds outside compose.
 #
 # The project name is pinned to `deploy` because the original setup derived it
 # from this file's directory name. Changing it would orphan the production
@@ -225,6 +225,7 @@ services:
       - ./housie-502.html:/srv/housie-502.html:ro
       # android-build.sh publishes the APK here (update.sh creates the folder)
       - ${ANDROID_WORK:-../tm-android}/apk:/srv/android:ro
+      - ${ANDROID_TOURNAMENT_WORK:-../tm-android-tournament}/apk:/srv/android-tournament:ro
       - caddy_data:/data
       - caddy_config:/config
     security_opt:

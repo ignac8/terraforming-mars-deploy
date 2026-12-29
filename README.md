@@ -13,9 +13,10 @@ one Caddy:
 - **showdown** — an upstream Pokemon Showdown server at the commit pokebot pins, for the arena
 - **arena** — pokebot's Platinum bot, built from `ignac8/pokebot` `main` (private; deploy key)
 
-Outside compose, `android-build.sh` builds the offline Android app from the
-`automa-android` branch, and Caddy serves the APK behind a password at
-`https://<DOMAIN>/android/` (see [Android APK](#android-apk)).
+Outside compose, `android-build.sh` builds two offline Android apps, from the
+`automa-android` and `tournament-android` branches, and Caddy serves the APKs
+behind a password at `https://<DOMAIN>/android/` and
+`https://<DOMAIN>/android-tournament/` (see [Android APKs](#android-apks)).
 
 Each game instance has its own PostgreSQL container and volume; housie keeps
 SQLite + attachment files on its own volume. Caddy terminates SSL for all
@@ -33,6 +34,8 @@ domains.
 ~/pokebot/                       pokebot checkout (source only)
 ~/terraforming-mars-android/     automa-android checkout (source only; update.sh clones it)
 ~/tm-android/                    APK build clone, caches, published apk/, keystore/, state/
+~/terraforming-mars-android-tournament/  tournament-android checkout (the second app)
+~/tm-android-tournament/         the same as tm-android for the second app, without keystore/
 ```
 
 Containers (compose project pinned to `deploy` so the pre-existing volumes
@@ -63,8 +66,10 @@ A host cron job runs `update.sh` every minute. It:
 4. Resets the pokebot checkout to `origin/main`, no upstream merge (same
    pattern as housie).
 5. Resets the android checkout to `origin/automa-android` and merges
-   `origin/automa` (the pushed branch, not the server's upstream merge of it),
-   then starts `android-build.sh` in the background (see below).
+   `origin/automa` (the pushed branch, not the server's upstream merge of it).
+   The same for the second app's checkout, `origin/tournament-android` with
+   `origin/tournament`. Then `android-build.sh` runs in the background, for one
+   app and then the other (see below).
 6. Pulls Docker base images, rebuilds `app`/`app-tournament`/`app-upstream` when their sources
    or bases changed (with a weekly fallback rebuild), `arena` when its
    checkout changed, `showdown` when its Dockerfile changed, and
@@ -94,28 +99,40 @@ When the attachment set nears **~2 GB**, move attachments off the git
 harvest to restic + Backblaze B2 — the prepared runbook (bucket, `.env`
 keys, cron line) is in the same `docs/backup-restore.md`.
 
-## Android APK
+## Android APKs
 
-`android-build.sh` builds the offline app (`android/README.md` on the
-`automa-android` branch) whenever the android checkout's HEAD differs from its
-last build, and publishes it to `~/tm-android/apk/`, which Caddy serves at
-`https://<DOMAIN>/android/` behind basic auth: `terraforming-mars.apk` is
-always the newest, next to the last three versioned files and `version.txt`.
+Two offline apps, which install side by side:
+
+| | MarsBot | Tournament |
+|---|---|---|
+| Plays against | MarsBot | computer players, 1 to 4 |
+| Branch, with the one merged into it | `automa-android` (`automa`) | `tournament-android` (`tournament`) |
+| Built by | `android-build.sh` | `android-build.sh tournament` |
+| Page | `https://<DOMAIN>/android/` | `https://<DOMAIN>/android-tournament/` |
+| Newest APK | `terraforming-mars.apk` | `tm-tournament.apk` |
+| Work folder | `~/tm-android` | `~/tm-android-tournament` |
+| Log | `~/tm-android-build.log` | `~/tm-android-tournament-build.log` |
+
+`android-build.sh` builds an app (`android/README.md` on its branch) whenever
+its checkout's HEAD differs from its last build, and publishes it to the work
+folder's `apk/`, which Caddy serves behind basic auth: the newest APK, next to
+the last three versioned files and `version.txt`.
 
 - It runs in the `tm-apk-builder` image (`android/Dockerfile`: Node 24, JDK
   17, the Android SDK, about 4 GB), capped at 2 CPUs and 4 GB, on its own clone
-  in `~/tm-android/build`. The image is rebuilt only when `android/Dockerfile`
-  changes. A build takes several minutes; update.sh does not wait for it.
-- One-line results go to `~/tm-android-build.log`, the whole output of the
-  last build to `~/tm-android/state/last-build.log`. A failed build is retried
-  when the checkout moves, or by hand: `FORCE=1 ~/tm-deploy/android-build.sh`.
-- The APK is published only when `apksigner` shows the release key's
+  in the work folder's `build/`. The image is rebuilt only when
+  `android/Dockerfile` changes. A build takes several minutes; update.sh does
+  not wait for it. Both apps share the image, the signing key and a lock, so
+  never two builds run at once.
+- One-line results go to the app's log, the whole output of the last build to
+  the work folder's `state/last-build.log`. A failed build is retried when the
+  checkout moves, or by hand: `FORCE=1 ~/tm-deploy/android-build.sh [tournament]`.
+- An APK is published only when `apksigner` shows the release key's
   certificate (`APK_CERT_SHA256` in the script). Android installs an update
   only over an app signed with the same key, and losing it means an uninstall,
   which deletes the phone's saved games.
-- When `origin/automa` does not merge cleanly, the checkout stays on its last
-  good state and health.sh warns; merge automa into automa-android by hand and
-  push.
+- When the merge into an app's branch is not clean, its checkout stays on its
+  last good state and health.sh warns; merge by hand and push.
 
 Setup, once:
 
