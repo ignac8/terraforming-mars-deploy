@@ -13,7 +13,11 @@ name: deploy
 services:
   app:
     container_name: terraforming-mars
-    build: ${MAIN_CHECKOUT:-../terraforming-mars}
+    build:
+      context: ${MAIN_CHECKOUT:-../terraforming-mars}
+      args:
+        # Where the client's source code and bug report links lead; unset, it is the upstream repository.
+        REPOSITORY_URL: https://github.com/ignac8/terraforming-mars
     restart: unless-stopped
     depends_on:
       postgres:
@@ -54,7 +58,11 @@ services:
       - backend
 
   app-tournament:
-    build: ${TOURNAMENT_CHECKOUT:-../terraforming-mars-tournament}
+    build:
+      context: ${TOURNAMENT_CHECKOUT:-../terraforming-mars-tournament}
+      args:
+        # Where the client's source code and bug report links lead; unset, it is the upstream repository.
+        REPOSITORY_URL: https://github.com/ignac8/terraforming-mars
     restart: unless-stopped
     depends_on:
       postgres-tournament:
