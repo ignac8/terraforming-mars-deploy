@@ -119,7 +119,7 @@ folder's `apk/`, which Caddy serves behind basic auth: the newest APK, next to
 the last three versioned files and `version.txt`.
 
 - It runs in the `tm-apk-builder` image (`android/Dockerfile`: Node 24, JDK
-  17, the Android SDK, about 4 GB), capped at 2 CPUs and 4 GB, on its own clone
+  17, the Android SDK, about 4 GB), on one core and with at most 4 GB, on its own clone
   in the work folder's `build/`. The image is rebuilt only when
   `android/Dockerfile` changes. A build takes several minutes; update.sh does
   not wait for it. Both apps share the image, the signing key and a lock, so

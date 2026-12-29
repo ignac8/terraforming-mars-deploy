@@ -11,8 +11,9 @@
 # (automa, tournament) merged in, and runs this script for one app and then the
 # other in the background every minute. Most minutes
 # it only compares the checkout's HEAD with the last build and exits. A build:
-#   - runs in the tm-apk-builder image (android/Dockerfile), capped at 2 CPUs and
-#     4 GB so the game servers keep the rest of the box;
+#   - runs in the tm-apk-builder image (android/Dockerfile), on one core and
+#     with at most 4 GB, so the game servers and their computer players, which
+#     think in 3 threads, keep the other cores of the box;
 #   - works on its own clone of the checkout, so update.sh can move the checkout
 #     mid-build;
 #   - is published only when apksigner shows the release key's certificate, so a
@@ -116,7 +117,7 @@ for key in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
 done
 
 builder() {
-    docker run --rm --user "$ANDROID_BUILD_USER" --cpus 2 --memory 4g --cpu-shares 256 \
+    docker run --rm --user "$ANDROID_BUILD_USER" --cpuset-cpus 0 --memory 4g --cpu-shares 256 \
         -v "$BUILD:/work" -v "$ANDROID_WORK/cache:/cache" \
         -v "$(dirname "$ANDROID_KEYSTORE"):/keystore:ro" \
         -e ANDROID_KEYSTORE="/keystore/$(basename "$ANDROID_KEYSTORE")" \
